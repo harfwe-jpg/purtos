@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Resumen{% endblock %}
+{% block heading %}Resumen operativo{% endblock %}
+{% block content %}
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title"><span class="eyebrow">ESTADO DE RED</span>Radar de monitoreo</div>
+    </div>
+    <div class="radar-wrap">
+      <div class="radar-ring"></div>
+      <div class="radar-ring r2"></div>
+      <div class="radar-ring r3"></div>
+      <div class="radar-ring r4"></div>
+      <div class="radar-sweep"></div>
+      <div class="radar-center"></div>
+    </div>
+    <p class="hint" style="text-align:center; margin-top:14px;" id="radar-status">
+      Verificando estado del escaneo de dispositivos…
+    </p>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title"><span class="eyebrow">MÓDULOS</span>Suite Blue Team</div>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:10px;">
+      <a href="/dispositivos" class="nav-item" style="border:1px solid var(--border); padding:14px;">
+        <span class="nav-icon">◉</span>
+        <div><strong>Dispositivos</strong><div class="hint">Escaneo ARP + alertas Telegram</div></div>
+      </a>
+      <a href="/puertos" class="nav-item" style="border:1px solid var(--border); padding:14px;">
+        <span class="nav-icon">◫</span>
+        <div><strong>Puertos</strong><div class="hint">Auditoría de puertos y procesos locales</div></div>
+      </a>
+      <a href="/boveda" class="nav-item" style="border:1px solid var(--border); padding:14px;">
+        <span class="nav-icon">◆</span>
+        <div><strong>Bóveda</strong><div class="hint">Contraseñas cifradas AES-256-GCM</div></div>
+      </a>
+      <a href="/forense" class="nav-item" style="border:1px solid var(--border); padding:14px;">
+        <span class="nav-icon">◱</span>
+        <div><strong>Forense</strong><div class="hint">Snapshot de evidencia volátil (DFIR)</div></div>
+      </a>
+    </div>
+  </div>
+</div>
+
+<div class="grid-3">
+  <div class="card">
+    <div class="stat-value" id="stat-devices">—</div>
+    <div class="stat-label">Dispositivos conocidos</div>
+  </div>
+  <div class="card">
+    <div class="stat-value" id="stat-ports">—</div>
+    <div class="stat-label">Puertos en escucha</div>
+  </div>
+  <div class="card">
+    <div class="stat-value" id="stat-suspicious">—</div>
+    <div class="stat-label">Puertos sospechosos</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <div class="card-title"><span class="eyebrow">ACTIVIDAD RECIENTE</span>Eventos de dispositivos</div>
+  </div>
+  <div class="terminal" id="events-terminal">
+    <div class="empty">Cargando eventos…</div>
+  </div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+async function loadOverview() {
+  try {
+    const status = await api('/api/devices/status');
+    document.getElementById('stat-devices').textContent = status.whitelist_count;
+    document.getElementById('radar-status').textContent = status.running
+      ? `Escaneando red ${status.network_range} · último: ${fmtTime(status.last_scan)}`
+      : 'Escaneo detenido. Actívalo desde el módulo Dispositivos.';
+  } catch (e) { /* módulo puede no estar corriendo aún */ }
+
+  try {
+    const ports = await api('/api/ports/scan');
+    document.getElementById('stat-ports').textContent = ports.total;
+    document.getElementById('stat-suspicious').textContent = ports.suspicious_count;
+  } catch (e) {}
+
+  try {
+    const events = await api('/api/devices/events');
+    const term = document.getElementById('events-terminal');
+    if (!events.length) {
+      term.innerHTML = '<div class="empty">Sin eventos registrados todavía.</div>';
+    } else {
+      term.innerHTML = events.slice(0, 15).map(ev => {
+        const cls = ev.type === 'unknown_device' ? 'alert' : (ev.type === 'error' ? 'alert' : 'info');
+        const label = ev.type === 'unknown_device'
+          ? `Dispositivo nuevo · ${esc(ev.ip)} · ${esc(ev.mac)}`
+          : (ev.detail || ev.type);
+        return `<div class="line ${cls}"><span class="ts">${fmtTime(ev.timestamp)}</span>${esc(label)}</div>`;
+      }).join('');
+    }
+  } catch (e) {}
+}
+loadOverview();
+setInterval(loadOverview, 15000);
+</script>
+{% endblock %}

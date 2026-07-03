@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Puertos{% endblock %}
+{% block heading %}Auditor de puertos locales{% endblock %}
+{% block content %}
+
+<div class="grid-3">
+  <div class="card">
+    <div class="stat-value" id="stat-total">—</div>
+    <div class="stat-label">Puertos en escucha</div>
+  </div>
+  <div class="card">
+    <div class="stat-value" id="stat-suspicious" style="color:var(--gold);">—</div>
+    <div class="stat-label">Marcados como sospechosos</div>
+  </div>
+  <div class="card">
+    <button class="btn" style="width:100%; height:100%;" onclick="scan()">Volver a escanear</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <div class="card-title"><span class="eyebrow">PUERTOS ABIERTOS</span>Puerto → proceso</div>
+    <span class="hint" id="scanned-at"></span>
+  </div>
+  <div id="ports-table"><div class="empty-state">Escaneando…</div></div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+async function scan() {
+  document.getElementById('ports-table').innerHTML = '<div class="empty-state">Escaneando…</div>';
+  try {
+    const res = await api('/api/ports/scan');
+    document.getElementById('stat-total').textContent = res.total;
+    document.getElementById('stat-suspicious').textContent = res.suspicious_count;
+    document.getElementById('scanned-at').textContent = 'Último escaneo: ' + fmtTime(res.scanned_at);
+    const el = document.getElementById('ports-table');
+    if (!res.ports.length) {
+      el.innerHTML = '<div class="empty-state">No se detectaron puertos en escucha.</div>';
+      return;
+    }
+    el.innerHTML = `<table><thead><tr>
+      <th>Puerto</th><th>Proto</th><th>Dirección</th><th>Proceso</th><th>PID</th><th>Usuario</th><th>Estado</th>
+    </tr></thead><tbody>
+      ${res.ports.map(p => `<tr>
+        <td>${p.port}</td>
+        <td>${p.protocol}</td>
+        <td>${esc(p.address)}</td>
+        <td>${esc(p.name)}</td>
+        <td>${p.pid ?? '—'}</td>
+        <td>${esc(p.user)}</td>
+        <td>${p.suspicious
+          ? '<span class="badge badge-warn">sospechoso</span>'
+          : '<span class="badge badge-ok">normal</span>'}</td>
+      </tr>`).join('')}
+    </tbody></table>`;
+  } catch (e) { toast(e.message, 'error'); }
+}
+scan();
+</script>
+{% endblock %}

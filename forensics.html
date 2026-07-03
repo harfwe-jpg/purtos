@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}Forense{% endblock %}
+{% block heading %}Colector de evidencia volátil (DFIR){% endblock %}
+{% block content %}
+
+<div class="card">
+  <div class="card-header">
+    <div class="card-title"><span class="eyebrow">SNAPSHOT</span>Captura de estado en memoria</div>
+  </div>
+  <div class="hint">
+    Captura procesos activos, conexiones de red y usuarios logueados en este instante.
+    Cada reporte generado incluye un hash SHA-256 de integridad para trazabilidad básica.
+  </div>
+  <div style="display:flex; gap:10px; margin-top:14px;">
+    <button class="btn" onclick="loadSnapshot()">Actualizar snapshot</button>
+    <button class="btn btn-gold" onclick="generateReport()">Generar reporte firmado</button>
+  </div>
+  <p class="hint mono" id="report-result" style="margin-top:10px;"></p>
+</div>
+
+<div class="grid-3">
+  <div class="card"><div class="stat-value" id="stat-procs">—</div><div class="stat-label">Procesos activos</div></div>
+  <div class="card"><div class="stat-value" id="stat-conns">—</div><div class="stat-label">Conexiones de red</div></div>
+  <div class="card"><div class="stat-value" id="stat-users">—</div><div class="stat-label">Usuarios logueados</div></div>
+</div>
+
+<div class="card">
+  <div class="card-header"><div class="card-title"><span class="eyebrow">SISTEMA</span>Información del host</div></div>
+  <div id="system-info" class="mono hint"></div>
+</div>
+
+<div class="card">
+  <div class="card-header"><div class="card-title"><span class="eyebrow">TOP MEMORIA</span>Procesos (top 15 por uso de RAM)</div></div>
+  <div id="procs-table"><div class="empty-state">Cargando…</div></div>
+</div>
+
+<div class="card">
+  <div class="card-header"><div class="card-title"><span class="eyebrow">RED</span>Conexiones activas</div></div>
+  <div id="conns-table"><div class="empty-state">Cargando…</div></div>
+</div>
+
+<div class="card">
+  <div class="card-header"><div class="card-title"><span class="eyebrow">HISTORIAL</span>Reportes generados</div></div>
+  <div id="reports-list"><div class="empty-state">Sin reportes generados aún.</div></div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+async function loadSnapshot() {
+  const data = await api('/api/forensics/snapshot');
+  document.getElementById('stat-procs').textContent = data.processes.length;
+  document.getElementById('stat-conns').textContent = data.connections.length;
+  document.getElementById('stat-users').textContent = data.logged_users.length;
+
+  const sys = data.system;
+  document.getElementById('system-info').innerHTML = `
+    host: ${esc(sys.hostname)} &nbsp;·&nbsp; os: ${esc(sys.os)} (${esc(sys.architecture)})<br>
+    cpu: ${sys.cpu_count} núcleos · ${sys.cpu_percent}% uso &nbsp;·&nbsp;
+    memoria: ${sys.memory.percent}% usada &nbsp;·&nbsp; boot: ${fmtTime(sys.boot_time)}
+  `;
+
+  const procs = data.processes.slice(0, 15);
+  document.getElementById('procs-table').innerHTML = `<table><thead><tr>
+    <th>PID</th><th>Proceso</th><th>Usuario</th><th>RAM %</th><th>Inicio</th>
+  </tr></thead><tbody>
+    ${procs.map(p => `<tr><td>${p.pid}</td><td>${esc(p.name)}</td><td>${esc(p.user)}</td>
+      <td>${p.memory_percent}%</td><td>${fmtTime(p.started)}</td></tr>`).join('')}
+  </tbody></table>`;
+
+  const conns = data.connections.filter(c => c.remote).slice(0, 20);
+  document.getElementById('conns-table').innerHTML = conns.length
+    ? `<table><thead><tr><th>Tipo</th><th>Local</th><th>Remoto</th><th>Estado</th><th>PID</th></tr></thead><tbody>
+      ${conns.map(c => `<tr><td>${c.type}</td><td>${esc(c.local)}</td><td>${esc(c.remote)}</td>
+        <td>${esc(c.status)}</td><td>${c.pid ?? '—'}</td></tr>`).join('')}
+    </tbody></table>`
+    : '<div class="empty-state">Sin conexiones salientes activas.</div>';
+}
+
+async function generateReport() {
+  document.getElementById('report-result').textContent = 'Generando reporte…';
+  try {
+    const res = await api('/api/forensics/report');
+    document.getElementById('report-result').innerHTML =
+      `Reporte generado: <strong>${res.filename}</strong> · SHA-256: ${res.sha256.slice(0,16)}…
+       <a href="/api/forensics/report/${res.filename}/download" style="color:var(--cyan)">descargar</a>`;
+    toast('Reporte forense generado', 'success');
+    loadReports();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function loadReports() {
+  const files = await api('/api/forensics/reports');
+  const el = document.getElementById('reports-list');
+  if (!files.length) { el.innerHTML = '<div class="empty-state">Sin reportes generados aún.</div>'; return; }
+  el.innerHTML = files.map(f => `<div class="line info" style="font-family:var(--font-mono); padding:6px 0;">
+    ${esc(f)} — <a href="/api/forensics/report/${f}/download" style="color:var(--cyan)">descargar</a>
+  </div>`).join('');
+}
+
+loadSnapshot();
+loadReports();
+</script>
+{% endblock %}

@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% block title %}Dispositivos{% endblock %}
+{% block heading %}Alertador de dispositivos desconocidos{% endblock %}
+{% block content %}
+
+<div class="card">
+  <div class="hint">
+    El escaneo ARP requiere ejecutar la app con privilegios de administrador
+    (<span class="mono">sudo python3 app.py</span>) en la máquina conectada a la red que quieres vigilar.
+    En un entorno sin acceso a la LAN local, el escaneo no encontrará dispositivos.
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title"><span class="eyebrow">CONTROL</span>Escaneo continuo</div>
+      <span class="badge" id="scan-badge">detenido</span>
+    </div>
+    <div class="form-row">
+      <div class="field" style="flex:1; min-width:180px;">
+        <label>Rango de red (CIDR)</label>
+        <input type="text" id="network-range" value="192.168.1.0/24">
+      </div>
+      <div class="field" style="width:110px;">
+        <label>Intervalo (s)</label>
+        <input type="number" id="interval" value="30" min="10">
+      </div>
+    </div>
+    <div class="divider"></div>
+    <div style="display:flex; gap:10px;">
+      <button class="btn" id="btn-start" onclick="startScan()">Iniciar escaneo</button>
+      <button class="btn btn-danger" id="btn-stop" onclick="stopScan()">Detener</button>
+      <button class="btn btn-ghost" onclick="scanOnce()">Escaneo único</button>
+    </div>
+    <p class="hint" style="margin-top:12px;" id="scan-info">Sin actividad.</p>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title"><span class="eyebrow">NOTIFICACIONES</span>Alertas por Telegram</div>
+    </div>
+    <div class="field">
+      <label>Bot token</label>
+      <input type="text" id="tg-token" placeholder="123456:ABC-DEF...">
+    </div>
+    <div class="field" style="margin-top:10px;">
+      <label>Chat ID</label>
+      <input type="text" id="tg-chat" placeholder="-1001234567890">
+    </div>
+    <div style="margin-top:14px; display:flex; align-items:center; gap:10px;">
+      <input type="checkbox" id="tg-enabled" style="width:16px;height:16px;">
+      <label for="tg-enabled" class="hint" style="margin:0;">Habilitar alertas</label>
+    </div>
+    <button class="btn btn-gold" style="margin-top:14px;" onclick="saveTelegram()">Guardar configuración</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <div class="card-title"><span class="eyebrow">DISPOSITIVOS EN RED</span>Detectados en el último escaneo</div>
+  </div>
+  <div id="devices-table"><div class="empty-state">Aún no hay datos de escaneo.</div></div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title"><span class="eyebrow">WHITELIST</span>Dispositivos confiables</div>
+    </div>
+    <div class="form-row">
+      <div class="field" style="flex:1;">
+        <label>MAC</label>
+        <input type="text" id="wl-mac" placeholder="aa:bb:cc:dd:ee:ff">
+      </div>
+      <div class="field" style="flex:1;">
+        <label>Nombre</label>
+        <input type="text" id="wl-name" placeholder="Laptop de Alberto">
+      </div>
+      <button class="btn" onclick="addWhitelist()">Agregar</button>
+    </div>
+    <div class="divider"></div>
+    <div id="whitelist-table"><div class="empty-state">Sin dispositivos en whitelist.</div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title"><span class="eyebrow">LOG</span>Eventos recientes</div>
+    </div>
+    <div class="terminal" id="events-terminal"><div class="empty">Cargando…</div></div>
+  </div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+async function refreshStatus() {
+  const s = await api('/api/devices/status');
+  document.getElementById('network-range').value = s.network_range;
+  document.getElementById('interval').value = s.interval;
+  const badge = document.getElementById('scan-badge');
+  badge.textContent = s.running ? 'activo' : 'detenido';
+  badge.className = 'badge ' + (s.running ? 'badge-ok' : 'badge-warn');
+  document.getElementById('scan-info').textContent = s.running
+    ? `Último escaneo: ${fmtTime(s.last_scan)} · ${s.seen_now.length} dispositivos vistos`
+    : 'Escaneo detenido.';
+  renderDevices(s.seen_now, s.whitelist_count >= 0);
+}
+
+function renderDevices(devices, hasWhitelist) {
+  const el = document.getElementById('devices-table');
+  if (!devices || !devices.length) {
+    el.innerHTML = '<div class="empty-state">Sin dispositivos detectados todavía.</div>';
+    return;
+  }
+  el.innerHTML = `<table><thead><tr><th>IP</th><th>MAC</th></tr></thead><tbody>
+    ${devices.map(d => `<tr><td>${esc(d.ip)}</td><td>${esc(d.mac)}</td></tr>`).join('')}
+  </tbody></table>`;
+}
+
+async function startScan() {
+  try {
+    await api('/api/devices/start', { method: 'POST', body: {
+      network_range: document.getElementById('network-range').value,
+      interval: document.getElementById('interval').value,
+    }});
+    toast('Escaneo iniciado', 'success');
+    refreshStatus();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function stopScan() {
+  await api('/api/devices/stop', { method: 'POST' });
+  toast('Escaneo detenido', 'info');
+  refreshStatus();
+}
+
+async function scanOnce() {
+  toast('Ejecutando escaneo único…', 'info');
+  try {
+    const res = await api('/api/devices/scan-once', { method: 'POST', body: {
+      network_range: document.getElementById('network-range').value,
+    }});
+    renderDevices(res.devices);
+    toast(`Escaneo completo: ${res.devices.length} dispositivos`, 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function loadWhitelist() {
+  const wl = await api('/api/devices/whitelist');
+  const el = document.getElementById('whitelist-table');
+  if (!wl.length) { el.innerHTML = '<div class="empty-state">Sin dispositivos en whitelist.</div>'; return; }
+  el.innerHTML = `<table><thead><tr><th>Nombre</th><th>MAC</th><th></th></tr></thead><tbody>
+    ${wl.map(d => `<tr><td>${esc(d.name)}</td><td>${esc(d.mac)}</td>
+      <td><button class="btn btn-danger" style="padding:4px 10px;font-size:11px;" onclick="removeWhitelist('${d.mac}')">quitar</button></td></tr>`).join('')}
+  </tbody></table>`;
+}
+
+async function addWhitelist() {
+  const mac = document.getElementById('wl-mac').value.trim();
+  const name = document.getElementById('wl-name').value.trim();
+  if (!mac) { toast('MAC requerida', 'error'); return; }
+  await api('/api/devices/whitelist', { method: 'POST', body: { mac, name } });
+  document.getElementById('wl-mac').value = '';
+  document.getElementById('wl-name').value = '';
+  toast('Dispositivo agregado a whitelist', 'success');
+  loadWhitelist();
+}
+
+async function removeWhitelist(mac) {
+  await api('/api/devices/whitelist/' + encodeURIComponent(mac), { method: 'DELETE' });
+  toast('Eliminado de whitelist', 'info');
+  loadWhitelist();
+}
+
+async function saveTelegram() {
+  await api('/api/devices/telegram-config', { method: 'POST', body: {
+    bot_token: document.getElementById('tg-token').value,
+    chat_id: document.getElementById('tg-chat').value,
+    enabled: document.getElementById('tg-enabled').checked,
+  }});
+  toast('Configuración de Telegram guardada', 'success');
+}
+
+async function loadEvents() {
+  const events = await api('/api/devices/events');
+  const term = document.getElementById('events-terminal');
+  if (!events.length) { term.innerHTML = '<div class="empty">Sin eventos.</div>'; return; }
+  term.innerHTML = events.map(ev => {
+    const cls = ev.type === 'unknown_device' || ev.type === 'error' ? 'alert' : 'info';
+    const label = ev.type === 'unknown_device' ? `Nuevo dispositivo · ${esc(ev.ip)} · ${esc(ev.mac)}` : (ev.detail || ev.type);
+    return `<div class="line ${cls}"><span class="ts">${fmtTime(ev.timestamp)}</span>${esc(label)}</div>`;
+  }).join('');
+}
+
+refreshStatus();
+loadWhitelist();
+loadEvents();
+setInterval(() => { refreshStatus(); loadEvents(); }, 10000);
+</script>
+{% endblock %}

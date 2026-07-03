@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+{% block title %}Bóveda{% endblock %}
+{% block heading %}Gestor de contraseñas cifrado{% endblock %}
+{% block content %}
+
+<div id="lock-screen" class="card" style="max-width:440px;">
+  <div class="card-header">
+    <div class="card-title"><span class="eyebrow">AES-256-GCM</span><span id="lock-title">Desbloquear bóveda</span></div>
+  </div>
+  <div class="field">
+    <label>Contraseña maestra</label>
+    <input type="password" id="master-password" placeholder="••••••••••••">
+  </div>
+  <button class="btn btn-gold" style="margin-top:14px;" id="lock-btn" onclick="handleLockAction()">Desbloquear</button>
+  <p class="hint" style="margin-top:12px;" id="lock-hint"></p>
+</div>
+
+<div id="vault-area" style="display:none;">
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title"><span class="eyebrow">NUEVA ENTRADA</span>Guardar credencial</div>
+      </div>
+      <div class="field"><label>Sitio / servicio</label><input type="text" id="e-site" placeholder="github.com"></div>
+      <div class="field" style="margin-top:10px;"><label>Usuario</label><input type="text" id="e-user" placeholder="alberto"></div>
+      <div class="field" style="margin-top:10px;"><label>Contraseña</label><input type="text" id="e-pass" placeholder="••••••••"></div>
+      <div class="field" style="margin-top:10px;"><label>Notas (opcional)</label><input type="text" id="e-notes"></div>
+      <p class="hint" style="margin-top:8px;" id="strength-hint"></p>
+      <button class="btn" style="margin-top:12px;" onclick="addEntry()">Guardar en bóveda</button>
+      <button class="btn btn-ghost" style="margin-top:10px;" onclick="lockVault()">Bloquear bóveda</button>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title"><span class="eyebrow">CREDENCIALES</span>Entradas guardadas</div>
+      </div>
+      <div id="entries-list"><div class="empty-state">Sin credenciales guardadas.</div></div>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+let VAULT_TOKEN = sessionStorage.getItem('vault_token') || null;
+
+async function checkExists() {
+  const { exists } = await api('/api/vault/exists');
+  document.getElementById('lock-title').textContent = exists ? 'Desbloquear bóveda' : 'Crear bóveda nueva';
+  document.getElementById('lock-btn').textContent = exists ? 'Desbloquear' : 'Crear bóveda';
+  document.getElementById('lock-hint').textContent = exists
+    ? ''
+    : 'No existe una bóveda todavía. Elige una contraseña maestra de al menos 8 caracteres.';
+  return exists;
+}
+
+async function handleLockAction() {
+  const exists = await checkExists();
+  const pw = document.getElementById('master-password').value;
+  if (!pw) { toast('Escribe la contraseña maestra', 'error'); return; }
+  try {
+    const res = await api(exists ? '/api/vault/unlock' : '/api/vault/init', {
+      method: 'POST', body: { master_password: pw }
+    });
+    VAULT_TOKEN = res.token;
+    sessionStorage.setItem('vault_token', VAULT_TOKEN);
+    document.getElementById('lock-screen').style.display = 'none';
+    document.getElementById('vault-area').style.display = 'block';
+    toast(exists ? 'Bóveda desbloqueada' : 'Bóveda creada', 'success');
+    loadEntries();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function lockVault() {
+  api('/api/vault/lock', { method: 'POST', headers: { 'X-Vault-Token': VAULT_TOKEN } });
+  sessionStorage.removeItem('vault_token');
+  VAULT_TOKEN = null;
+  document.getElementById('vault-area').style.display = 'none';
+  document.getElementById('lock-screen').style.display = 'block';
+  document.getElementById('master-password').value = '';
+  toast('Bóveda bloqueada', 'info');
+  checkExists();
+}
+
+async function loadEntries() {
+  try {
+    const entries = await api('/api/vault/entries', { headers: { 'X-Vault-Token': VAULT_TOKEN } });
+    const el = document.getElementById('entries-list');
+    if (!entries.length) { el.innerHTML = '<div class="empty-state">Sin credenciales guardadas.</div>'; return; }
+    el.innerHTML = `<table><thead><tr><th>Sitio</th><th>Usuario</th><th>Actualizado</th><th></th></tr></thead><tbody>
+      ${entries.map(e => `<tr>
+        <td>${esc(e.site)}</td><td>${esc(e.username)}</td><td>${fmtTime(e.updated)}</td>
+        <td style="display:flex; gap:6px;">
+          <button class="btn btn-ghost" style="padding:4px 10px;font-size:11px;" onclick="revealEntry('${e.id}')">ver</button>
+          <button class="btn btn-danger" style="padding:4px 10px;font-size:11px;" onclick="deleteEntry('${e.id}')">borrar</button>
+        </td>
+      </tr>`).join('')}
+    </tbody></table>`;
+  } catch (e) {
+    if (e.message.includes('bloqueada')) lockVault();
+  }
+}
+
+async function revealEntry(id) {
+  try {
+    const e = await api(`/api/vault/entries/${id}/reveal`, { headers: { 'X-Vault-Token': VAULT_TOKEN } });
+    toast(`${e.site}: ${e.password}`, 'info');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function deleteEntry(id) {
+  await api(`/api/vault/entries/${id}`, { method: 'DELETE', headers: { 'X-Vault-Token': VAULT_TOKEN } });
+  toast('Credencial eliminada', 'info');
+  loadEntries();
+}
+
+async function addEntry() {
+  const site = document.getElementById('e-site').value.trim();
+  const username = document.getElementById('e-user').value.trim();
+  const password = document.getElementById('e-pass').value;
+  const notes = document.getElementById('e-notes').value.trim();
+  if (!site || !password) { toast('Sitio y contraseña son requeridos', 'error'); return; }
+  try {
+    await api('/api/vault/entries', { method: 'POST', headers: { 'X-Vault-Token': VAULT_TOKEN },
+      body: { site, username, password, notes } });
+    ['e-site','e-user','e-pass','e-notes'].forEach(id => document.getElementById(id).value = '');
+    document.getElementById('strength-hint').textContent = '';
+    toast('Credencial guardada', 'success');
+    loadEntries();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+document.getElementById('e-pass').addEventListener('input', async (ev) => {
+  const password = ev.target.value;
+  if (!password) { document.getElementById('strength-hint').textContent = ''; return; }
+  const res = await api('/api/vault/strength-check', { method: 'POST', body: { password } });
+  document.getElementById('strength-hint').textContent =
+    `Entropía: ${res.entropy_bits} bits · fuerza: ${res.level}`;
+});
+
+(async function init() {
+  const exists = await checkExists();
+  if (VAULT_TOKEN) {
+    try {
+      await api('/api/vault/entries', { headers: { 'X-Vault-Token': VAULT_TOKEN } });
+      document.getElementById('lock-screen').style.display = 'none';
+      document.getElementById('vault-area').style.display = 'block';
+      loadEntries();
+    } catch (e) { sessionStorage.removeItem('vault_token'); VAULT_TOKEN = null; }
+  }
+})();
+</script>
+{% endblock %}
